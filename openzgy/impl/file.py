@@ -40,6 +40,7 @@ performance. This explains why this file is quite large.
 
 import os
 import json
+import threading
 from enum import Enum
 from contextlib import contextmanager, suppress
 from collections import namedtuple
@@ -712,6 +713,7 @@ class LocalFile(FileADT):
         self._mode = mode
         self._name = filename
         self._eof = 0 if mode in ("wb", "w+b") else os.stat(filename).st_size
+        self._lock = threading.Lock() # seek + read/write in LocalFileOther
 
     @property
     def xx_eof(self):
@@ -732,8 +734,9 @@ class LocalFile(FileADT):
 class LocalFileOther(LocalFile):
     def xx_read(self, offset, size, *, usagehint=UsageHint.Unknown):
         self._validate_read(offset, size)
-        self._file.seek(offset, 2 if offset < 0 else 0)
-        data = self._file.read(size)
+        with self._lock:
+            self._file.seek(offset, 2 if offset < 0 else 0)
+            data = self._file.read(size)
         self._check_short_read(offset, size, len(data))
         return data
 
@@ -743,9 +746,10 @@ class LocalFileOther(LocalFile):
 
     def xx_write(self, data, offset, *, usagehint=UsageHint.Unknown):
         self._validate_write(data, offset)
-        self._file.seek(offset)
-        self._eof = max(self._eof, offset + len(data))
-        nbytes = self._file.write(data)
+        with self._lock:
+            self._file.seek(offset)
+            self._eof = max(self._eof, offset + len(data))
+            nbytes = self._file.write(data)
         if nbytes != len(data):
             raise ZgyInternalError("Short write to local file")
         return len(data) # Most callers ignore this anyway.
